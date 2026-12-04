@@ -66,6 +66,40 @@ auto [f, g, H_proj] = func.eval_with_hessian_proj(x);
 
 Handle types from multiple mesh data structures are supported, e.g., OpenMesh, polymesh, geometry-central, or libigl-style matrices. Support for new types can be added by overloading a single function (see [`TinyAD/Support/Common.hh`](include/TinyAD/Support/Common.hh)).
 
+## Topology Updates
+
+A `ScalarFunction` assembles its derivative blocks from the element handles and the current evaluation lambda. When a sculpting stroke deletes faces and inserts new faces that reuse the same numeric face IDs, the safe workflow is to give each face incarnation a generation and rebuild the sparse problem after the stroke. [`TinyAD/DynamicTopology.hh`](include/TinyAD/DynamicTopology.hh) provides `VersionedTriangleTopology`, `VersionedHandle`, and `DynamicScalarProblem` for this workflow:
+
+```c++
+#include <TinyAD/DynamicTopology.hh>
+
+using Topology = TinyAD::dynamic_topology::VersionedTriangleTopology<int, int>;
+Topology topology(initial_faces);
+
+TinyAD::dynamic_topology::DynamicScalarProblem<2, double, int, Topology::FaceHandle> problem(
+    vertex_handles,
+    topology.handles(),
+    [&](TinyAD::ScalarFunction<2, double, int>& func,
+        const std::vector<Topology::FaceHandle>& handles)
+    {
+        func.add_elements<3>(handles, [&](auto& element) -> TINYAD_SCALAR_TYPE(element)
+        {
+            const Topology::FaceRecord& face = topology.face(element.handle);
+            using T = TINYAD_SCALAR_TYPE(element);
+            Eigen::Vector<T, 2> a = element.variables(face.vertices[0]);
+            Eigen::Vector<T, 2> b = element.variables(face.vertices[1]);
+            Eigen::Vector<T, 2> c = element.variables(face.vertices[2]);
+            return /* current per-face energy */;
+        });
+    });
+
+topology.apply_stroke(stroke);
+problem.set_element_handles(topology.handles());
+auto [f, g, H] = problem.eval_with_derivatives(x);
+```
+
+A reused ID with a new generation is a new element handle; resolving an old handle through the updated topology throws instead of silently using the new face. Rebuilding also replaces the objective terms and their sparse contribution context. Static models and the existing integer/third-party handle interfaces remain unchanged. The fixed delete/insert sequence and adjacency, gradient, and sparse-matrix comparisons are in [`tests/DynamicTopologyTest.cc`](tests/DynamicTopologyTest.cc).
+
 # Examples
 To get started, take a look at one of our [TinyAD-Examples](https://github.com/patr-schm/TinyAD-Examples).
 We implement objective functions and basic solvers for typical geometry processing tasks using various mesh libraries.
